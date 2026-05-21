@@ -1,6 +1,6 @@
 [project]
 name = "frizzle"
-version = "0.2.7"
+version = "0.2.8"
 readme = "README.md"
 license = {text = "LICENSE.md"}
 description = "Combine spectra by forward modelling"

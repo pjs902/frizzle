@@ -62,9 +62,13 @@ def frizzle(
     λ_out, λ, flux, ivar, mask = check_inputs(λ_out, λ, flux, ivar, mask)
 
     n_modes = get_modes(n_modes, λ_out, mask)
-    y_star, C_star = _frizzle(λ_out, λ[~mask], flux[~mask], ivar[~mask], n_modes)
+    y_star, C_star, θ, λ_min, scale = _frizzle(λ_out, λ[~mask], flux[~mask], ivar[~mask], n_modes)
+    
+    def model(λ):
+        x = (λ - λ_min) * scale
+        return matvec(θ, x, n_modes)
 
-    meta = dict()
+    meta = dict(model=model)
     if censor_missing_regions:
         # Set NaNs for regions where there were NO data.
         # Here we check to see if the closest input value was more than the output pixel width.
@@ -122,7 +126,7 @@ def _frizzle(λ_out, λ, flux, ivar, n_modes):
     ATCinvA_inv = jax.scipy.linalg.solve(ATCinvA, I)
     A_star_T = matmat(I, x_star, n_modes)
     C_star = A_star_T.T @ ATCinvA_inv @ A_star_T
-    return (y_star, C_star)
+    return (y_star, C_star, θ, λ_min, scale)
 
 
 @partial(jax.jit, static_argnames=("p", ))
