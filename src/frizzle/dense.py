@@ -37,6 +37,47 @@ def frizzle_dense_batched(λ_out, λ, flux, ivar, n_modes, n_out=None, full_cov=
     return y, C, dict(theta=theta, model=np.einsum("bnm,bm->bn", A, theta), lam_min=lo, scale=scale)
 
 
+_TAB = {}
+
+
+def _table(c, n, h):
+    """Shared phase table exp(i m c j), m=0..h, j=0..n-1 (same for every chunk, exposure and star with this angular step c)."""
+    key = (c, n, h)
+    if key not in _TAB:
+        if len(_TAB) > 64: _TAB.clear()
+        _TAB[key] = np.exp(1j * c * np.arange(h + 1)[:, None] * np.arange(n)[None])
+    return _TAB[key]
+
+
+def frizzle_dense_grid(Wg, Yg, phi, c, M, no):
+    """Same solve as frizzle_dense_batched for inputs on a shifted integer grid: input (e, j) sits at angle c*j + phi[e] (j = 0..K-1) and the output
+    pixels at c*j (j = 0..no-1). Weighted Gram of the Fourier basis is Toeplitz in the mode difference, so only the 2M-1 weight moments
+    sum_p w_p exp(i k theta_p) are needed; they come from one GEMM against a phase table shared by all stars, times a per-exposure phase.
+    :param Wg, Yg: (B, E, K) inverse variance (0 = absent) and flux on the grid; phi: (B, E); M odd.
+    :returns: y (B, no), var (B, no) diagonal of C_star, model (B, E, K) at the grid points."""
+    B, E, K = Wg.shape; h = M // 2
+    T = _table(c, K, 2 * h); To = _table(c, no, h)
+    Tt = np.ascontiguousarray(np.concatenate([T.real.T, T.imag.T], 1))  # (K, 2(2h+1))
+    U = (np.concatenate([Wg, Wg * Yg]).reshape(2 * B * E, K) @ Tt).reshape(2, B, E, 2, 2 * h + 1)
+    U = U[..., 0, :] + 1j * U[..., 1, :]
+    Ph = np.exp(1j * np.arange(2 * h + 1) * phi[..., None])  # (B, E, 2h+1)
+    s = (Ph * U[0]).sum(1)  # (B, 2h+1) moments, k >= 0
+    r = (Ph[..., :h + 1] * U[1][..., :h + 1]).sum(1)
+    cs, d = s.real, s.imag; dp = np.concatenate([-d[:, :0:-1], d], 1)  # d_k for k = -2h..2h
+    m = np.arange(1, h + 1); dm = np.abs(m[:, None] - m[None]); sm = m[:, None] + m[None]
+    cc = 0.5 * (cs[:, dm] + cs[:, sm]); ss = 0.5 * (cs[:, dm] - cs[:, sm]); sc = 0.5 * (dp[:, 2 * h + m[None] - m[:, None]] + dp[:, 2 * h + sm])
+    G = np.empty((B, M, M)); G[:, 0, 0] = cs[:, 0]; G[:, 0, 1:h + 1] = G[:, 1:h + 1, 0] = cs[:, 1:h + 1]; G[:, 0, h + 1:] = G[:, h + 1:, 0] = d[:, 1:h + 1]
+    G[:, 1:h + 1, 1:h + 1] = cc; G[:, 1:h + 1, h + 1:] = sc; G[:, h + 1:, 1:h + 1] = sc.transpose(0, 2, 1); G[:, h + 1:, h + 1:] = ss
+    AOT = np.concatenate([np.ones((1, no)), To.real[1:], To.imag[1:]])  # (M, no)
+    rhs = np.concatenate([r.real[:, :1], r.real[:, 1:], r.imag[:, 1:]], 1)[..., None]
+    S = np.linalg.solve(G, np.concatenate([rhs, np.broadcast_to(AOT, (B, M, no))], 2))  # LU, as in frizzle (ill-conditioning)
+    th = S[..., 0]; y = th @ AOT; v = np.einsum("mo,bmo->bo", AOT, S[..., 1:])
+    q = np.concatenate([th[:, :1], th[:, 1:h + 1] - 1j * th[:, h + 1:]], 1)[:, None] * Ph[..., :h + 1]  # model = Re sum_m q_m exp(i m c j)
+    Tm = To if K == no else _table(c, K, h)
+    model = (q.real.reshape(B * E, h + 1) @ Tm.real - q.imag.reshape(B * E, h + 1) @ Tm.imag).reshape(B, E, K)
+    return y, v, model
+
+
 def _nearest(sorted_vals, q):
     """Distance from each q to the nearest of sorted_vals (inf if empty)."""
     if len(sorted_vals) == 0:
