@@ -160,3 +160,5 @@ def _post_rmatvec(f, p):
     """
     f_flat = f.flatten()
     return jnp.hstack([jnp.real(f_flat[:p//2+1]), jnp.imag(f_flat[-(p-p//2-1):])])
+
+from .dense import frizzle_dense, frizzle_dense_batched  # numpy-only dense solver (no jax), exact, faster for small n_modes
